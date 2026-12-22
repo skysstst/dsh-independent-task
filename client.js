@@ -104,6 +104,9 @@ window.__ModuleLoader__.load({
       toggleToNativeTip: 'Switch to native workspace view',
       toggleToActivityTip: 'Group sessions by activity',
       moreActions: 'More actions',
+      pinSession: 'Pin to top',
+      unpinSession: 'Unpin',
+      bucketPinned: 'Pinned',
       bucket1d: 'Active in 1 day',
       bucket2to7d: 'Active 2–7 days',
       bucketInactive: 'Inactive',
@@ -138,6 +141,9 @@ window.__ModuleLoader__.load({
       toggleToNativeTip: '切换为原生工作区视图',
       toggleToActivityTip: '按活跃度分类收纳会话',
       moreActions: '更多操作',
+      pinSession: '置顶会话',
+      unpinSession: '取消置顶',
+      bucketPinned: '已置顶',
       bucket1d: '最近 1 天',
       bucket2to7d: '最近 2~7 天',
       bucketInactive: '不活跃',
@@ -1177,12 +1183,13 @@ window.__ModuleLoader__.load({
         };
 
         const readGroupExpansion = () => {
-          const defaults = { recent1d: true, recent2to7d: false, inactive: false, hidden: false };
+          const defaults = { pinned: true, recent1d: true, recent2to7d: false, inactive: false, hidden: false };
           try {
             const raw = localStorage.getItem(ACTIVITY_GROUPS_KEY);
             if (!raw) return defaults;
             const parsed = JSON.parse(raw);
             return {
+              pinned: typeof parsed?.pinned === 'boolean' ? parsed.pinned : true,
               recent1d: typeof parsed?.recent1d === 'boolean' ? parsed.recent1d : true,
               recent2to7d: typeof parsed?.recent2to7d === 'boolean' ? parsed.recent2to7d : false,
               inactive: typeof parsed?.inactive === 'boolean' ? parsed.inactive : false,
@@ -1276,6 +1283,7 @@ window.__ModuleLoader__.load({
           const recent2to7d = [];
           const inactive = [];
           const hidden = [];
+          const pinnedItems = [];
           const bucketMap = new Map();
 
           for (const session of Object.values(byId)) {
@@ -1294,8 +1302,13 @@ window.__ModuleLoader__.load({
             const lastActiveAt = isLive ? Math.max(rawTs, now) : rawTs;
             const age = lastActiveAt > 0 ? Math.max(0, now - lastActiveAt) : Number.MAX_SAFE_INTEGER;
 
+            const isPinned = pinned.has(session.id);
             let bucketKey = 'inactive';
-            if (isBotSession(ownerWs, session)) bucketKey = 'hidden';
+            // An explicit pin is the strongest signal the user can give, so it
+            // outranks the automatic activity/bot classification and lifts the
+            // session into its own always-visible section at the very top.
+            if (isPinned) bucketKey = 'pinned';
+            else if (isBotSession(ownerWs, session)) bucketKey = 'hidden';
             else if (isLive || age <= DAY_MS) bucketKey = 'recent1d';
             else if (age <= WEEK_MS) bucketKey = 'recent2to7d';
 
@@ -1313,12 +1326,13 @@ window.__ModuleLoader__.load({
               running: session.running === true,
               completed: session.completed === true,
               failed: session.failed === true,
-              pinned: pinned.has(session.id),
+              pinned: isPinned,
               isCurrent,
               timeLabel: formatRelativeTime(lastActiveAt, now),
             };
 
-            if (bucketKey === 'hidden') hidden.push(item);
+            if (bucketKey === 'pinned') pinnedItems.push(item);
+            else if (bucketKey === 'hidden') hidden.push(item);
             else if (bucketKey === 'recent1d') recent1d.push(item);
             else if (bucketKey === 'recent2to7d') recent2to7d.push(item);
             else inactive.push(item);
@@ -1328,19 +1342,25 @@ window.__ModuleLoader__.load({
             if (a.lastActiveAt !== b.lastActiveAt) return b.lastActiveAt - a.lastActiveAt;
             return a.id < b.id ? -1 : 1;
           };
+          pinnedItems.sort(sortDesc);
           recent1d.sort(sortDesc);
           recent2to7d.sort(sortDesc);
           inactive.sort(sortDesc);
           hidden.sort(sortDesc);
 
-          return {
-            buckets: [
+          const buckets = [];
+          if (pinnedItems.length > 0) {
+            buckets.push({ key: 'pinned', label: t('bucketPinned'), items: pinnedItems });
+          }
+          buckets.push(
               { key: 'recent1d', label: t('bucket1d'), items: recent1d },
               { key: 'recent2to7d', label: t('bucket2to7d'), items: recent2to7d },
               { key: 'inactive', label: t('bucketInactive'), items: inactive },
               { key: 'hidden', label: t('bucketHidden'), items: hidden },
-            ],
-            totalCount: recent1d.length + recent2to7d.length + inactive.length,
+          );
+          return {
+            buckets,
+            totalCount: pinnedItems.length + recent1d.length + recent2to7d.length + inactive.length,
             nextBucketMap: bucketMap,
           };
         };
@@ -1362,6 +1382,21 @@ window.__ModuleLoader__.load({
             );
           } catch (err) {
             console.warn('[independent-task] open context menu failed:', err);
+          }
+        };
+
+        const toggleSessionPin = (item) => {
+          if (item.blank) return;
+          try {
+            const service = ctx.uiWorkspace;
+            const result = item.pinned
+              ? service?.unpinSession?.(item.id)
+              : service?.pinSession?.(item.id);
+            if (result && typeof result.catch === 'function') {
+              result.catch((err) => console.warn('[independent-task] pin toggle failed:', err));
+            }
+          } catch (err) {
+            console.warn('[independent-task] pin toggle failed:', err);
           }
         };
 
@@ -1409,6 +1444,41 @@ window.__ModuleLoader__.load({
               !item.running && item.completed && h('span', { className: `dsh-it-dot ${item.failed ? 'failed' : 'done'}` }),
               h('span', { className: 'dsh-it-session-title' }, item.title),
               item.timeLabel && h('span', { className: 'dsh-it-session-time' }, item.timeLabel),
+              !item.blank && h(
+                'button',
+                {
+                  type: 'button',
+                  className: `dsh-it-pin-btn${item.pinned ? ' pinned' : ''}`,
+                  title: item.pinned ? t('unpinSession') : t('pinSession'),
+                  'aria-label': item.pinned ? t('unpinSession') : t('pinSession'),
+                  'aria-pressed': item.pinned,
+                  onClick: (event) => {
+                    event.stopPropagation();
+                    toggleSessionPin(item);
+                  },
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+                  },
+                },
+                h(
+                  'svg',
+                  {
+                    width: 13,
+                    height: 13,
+                    viewBox: '0 0 24 24',
+                    fill: item.pinned ? 'currentColor' : 'none',
+                    stroke: 'currentColor',
+                    strokeWidth: 1.9,
+                    strokeLinecap: 'round',
+                    strokeLinejoin: 'round',
+                    'aria-hidden': true,
+                  },
+                  h('path', { d: 'M12 17v5' }),
+                  h('path', {
+                    d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
+                  }),
+                ),
+              ),
               !item.blank && h(
                 'button',
                 {
@@ -1525,19 +1595,21 @@ window.__ModuleLoader__.load({
             if (prev === null) return;
 
             let shouldExpandRecent = false;
+            let shouldExpandPinned = false;
             for (const [sid, bucket] of nextBucketMap) {
-              if (bucket !== 'recent1d') continue;
               const prevBucket = prev.get(sid);
-              if (prevBucket === undefined || prevBucket !== 'recent1d') {
-                shouldExpandRecent = true;
-                break;
-              }
+              if (bucket === 'recent1d' && prevBucket !== 'recent1d') shouldExpandRecent = true;
+              // A brand-new pin must never land in a collapsed bucket, or it
+              // would look like the pin did nothing.
+              if (bucket === 'pinned' && prevBucket !== 'pinned') shouldExpandPinned = true;
             }
 
-            if (shouldExpandRecent) {
+            if (shouldExpandRecent || shouldExpandPinned) {
               setExpansion((curr) => {
-                if (curr.recent1d) return curr;
-                const next = { ...curr, recent1d: true };
+                const next = { ...curr };
+                if (shouldExpandRecent) next.recent1d = true;
+                if (shouldExpandPinned) next.pinned = true;
+                if (next.recent1d === curr.recent1d && next.pinned === curr.pinned) return curr;
                 saveGroupExpansion(next);
                 return next;
               });
@@ -1685,6 +1757,10 @@ window.__ModuleLoader__.load({
               '.dsh-it-more-btn:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,0.12)); color: var(--dsw-alias-label-primary, #fff); }',
               '.dsh-it-session-row:hover .dsh-it-session-time, .dsh-it-session-row:focus-within .dsh-it-session-time { display: none; }',
               '.dsh-it-session-row:hover .dsh-it-more-btn, .dsh-it-session-row:focus-within .dsh-it-more-btn { display: inline-flex; }',
+              '.dsh-it-pin-btn { display: none; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: 5px; background: transparent; color: var(--dsw-alias-label-tertiary, #8e8e93); cursor: pointer; flex-shrink: 0; }',
+              '.dsh-it-pin-btn:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,0.12)); color: var(--dsw-alias-label-primary, #fff); }',
+              '.dsh-it-pin-btn.pinned { display: inline-flex; color: var(--dsw-alias-brand-primary, #4d6bfe); }',
+              '.dsh-it-session-row:hover .dsh-it-pin-btn, .dsh-it-session-row:focus-within .dsh-it-pin-btn { display: inline-flex; }',
               '.dsh-it-session-ws { font-size: 11px; line-height: 15px; opacity: 0.8; color: var(--dsw-alias-label-tertiary, #8e8e93); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
               '.dsh-it-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }',
               '.dsh-it-dot.running { background: #3b82f6; box-shadow: 0 0 0 2px rgba(59,130,246,0.25); }',

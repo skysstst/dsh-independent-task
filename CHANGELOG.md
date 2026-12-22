@@ -4,6 +4,36 @@ All notable changes to this plugin are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-22
+
+### Fixed
+
+- **Manual pinning now works in activity-grouping mode.** DeepSeek Harness
+  0.3.0 stores manually pinned sessions (`置顶会话`) in the workspace store's
+  `pinnedSessionIds`, but the activity view sorted every row only by last
+  activity and ignored that state. Pinned sessions are now lifted out of
+  their activity folders into a top **Pinned** (`已置顶`) folder, sorted
+  newest-active first and shown only when at least one pin exists.
+- **Pin toggle directly on activity rows.** Hovering a session row in activity
+  mode now reveals a pin button (`置顶会话` / `取消置顶`) that calls the
+  native `uiWorkspace.pinSession` / `unpinSession` APIs, so it stays in sync
+  with the native view and the persisted workspace state. Pinned rows keep a
+  filled blue pin visible. The native `...` menu, right-click menu and the
+  "取消置顶" menu item continue to work alongside it.
+- **New pins never land in a collapsed folder.** Pinning a session
+  auto-expands the `Pinned` folder if it was collapsed; the expansion choice
+  is remembered like the other folders.
+
+### Tests
+
+- Extended `test/activity-grouping.test.mjs` with four pinning scenarios:
+  pinned sessions from different activity buckets are lifted and de-duplicated
+  (archived / subagent / stale IDs ignored); pinned and unpinned rows expose
+  the right `取消置顶` / `置顶会话` button with `aria-pressed`; clicking pin and
+  unpin moves the row between folders without opening the session and expands
+  a previously collapsed `Pinned` folder on a new pin; a manual collapse is
+  remembered until a new pin arrives.
+
 ## [1.3.0] - 2026-11-25
 
 ### Added

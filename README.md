@@ -35,7 +35,7 @@ The native "New session" button is never modified or hijacked.
 
 ### Install
 
-Requires DeepSeek Harness **>= 0.2.2-rc.1**.
+Requires DeepSeek Harness **>= 0.2.2-rc.3** (the range declared in `engines.dsh`).
 
 ```bash
 # From a local checkout
@@ -80,6 +80,9 @@ the main button — it keeps using the same folder until you pick another one.
 The sidebar workspace list is automatically organized into collapsible activity
 folders, sorted newest-first from top to bottom:
 
+- **Pinned** — only shown when you have pinned sessions. Sessions you pinned
+  with DeepSeek Harness's native **Pin** (`置顶会话`) action are lifted here
+  from whichever activity folder they were in, newest-active first.
 - **Active in 1 day** — expanded by default; new sessions and newly active
   conversations automatically jump to the top and expand this folder if
   collapsed.
@@ -91,7 +94,11 @@ folders, sorted newest-first from top to bottom:
 
 Click the clock icon in the workspace header to toggle between activity grouping
 and the native workspace view anytime. Native search and right-click / hover
-`...` context menus continue to work seamlessly.
+`...` context menus continue to work seamlessly. You can also pin or unpin
+straight from activity mode: hover any session row and click the pin icon
+(pinned rows always show it in blue). The button calls the same native
+`pinSession` / `unpinSession` APIs as the native view, so both views stay in
+sync and the pin survives restarts.
 
 ### Empty tasks clean themselves up
 
@@ -204,6 +211,8 @@ workspaceRegistry.create(path)  ──▶  sessionController.create({ workspaceI
 
 - Host and Client halves in one bundle (`dsh.bundle.patch` + `dsh.client`).
 - Client module is a lazy `__ModuleLoader__` factory; it needs no build step.
+- Activity-mode pinning follows the host's native session pin state and calls
+  the native `pinSession` / `unpinSession` APIs (DeepSeek Harness 0.3.0).
 - `@deepseek-ai/schemastery` and `@deepseek-ai/cosmokit` are **vendored** under
   `vendor/` (MIT, licenses included) and imported by relative path, so a linked
   local install resolves them from the plugin's own directory — a linked bundle
@@ -252,7 +261,7 @@ DeepSeek Harness 默认让所有会话共用同一个工作区；想按任务拆
 
 ### 安装
 
-需要 DeepSeek Harness **>= 0.2.2-rc.1**。
+需要 DeepSeek Harness **>= 0.2.2-rc.3**（与 `engines.dsh` 声明一致）。
 
 ```bash
 git clone https://github.com/skysstst/dsh-independent-task.git
@@ -304,12 +313,13 @@ git clone https://github.com/skysstst/dsh-independent-task.git
 
 左侧工作区列表会自动按会话活跃度收纳为可手动展开/折叠的目录，并按最新对话时间从上到下动态排序：
 
+- **已置顶** — 有置顶会话时才显示。你通过 DeepSeek Harness 原生「置顶会话」操作固定的会话，会自动从所在活跃度目录提升到这里，按最近活跃时间倒序排列。
 - **最近 1 天** — 默认展开；一旦新建会话或旧会话产生新对话，会自动跳到最前方并在目录折叠时自动展开跳出。
 - **最近 2~7 天** — 默认收纳，可手动展开/折叠并记住状态。
 - **不活跃** — 7 天以上未对话的会话，默认收纳。
 - **隐藏会话 (Bot)** — 自动将 DS Bot / IM 会话（`.dsh/bot/workspace`、`.dsh/im` 或 `DS Bot` 工作区）从正常时间线过滤到此独立折叠区。
 
-点击工作区标题栏右侧的时钟图标可随时切换回原生工作区视图；搜索框与会话右键 / 悬停 `...` 菜单均与原生行为完全一致。
+点击工作区标题栏右侧的时钟图标可随时切换回原生工作区视图；搜索框与会话右键 / 悬停 `...` 菜单均与原生行为完全一致。在收纳模式里也可以直接操作置顶：把鼠标移到任意会话行上，点击图钉按钮即可置顶或取消置顶（已置顶的行会一直显示蓝色图钉）。它调用的是和原生视图相同的 `pinSession` / `unpinSession` 接口，因此两种视图的状态保持同步，重启后置顶状态依然有效。刚置顶时「已置顶」目录若处于折叠状态会自动展开；手动折叠后也会记住你的选择。
 
 ### 配置
 
@@ -326,6 +336,7 @@ git clone https://github.com/skysstst/dsh-independent-task.git
 
 - 会话的 `header.cwd` 由 Host 依据 `workspace.path` 设置，插件不改写、也不重命名磁盘目录。
 - `Workspace.path` 不可变，所以标题同步只走 `setTitle()`，仅改显示标题。
+- 收纳模式的置顶跟随宿主原生的会话置顶状态，并调用原生 `pinSession` / `unpinSession` 接口（DeepSeek Harness 0.3.0）。
 - 只会删除本插件自己创建的目录（时间戳目录名 + 标记文件内容双重校验），绝不改名、也绝不影响你自己建的工作区。
 
 ### 健壮性

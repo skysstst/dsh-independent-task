@@ -13,13 +13,12 @@
  *   3. Register that directory as a Workspace with ctx.workspaceRegistry.create.
  *   4. Create a new Session in that Workspace with ctx.sessionController.create.
  *      The Host derives header.cwd from the Workspace path and attaches the
- *      Session itself; this plugin never edits header.cwd and never rewrites a
- *      SessionCreateRequest location (there is no `location` field in 0.2.2).
+ *      Session itself; this plugin never edits header.cwd.
  *      If step 3 or 4 fails, the freshly created directory is rolled back.
  *
  * A separate session/event listener syncs a generated Session title onto the
  * Workspace's DISPLAY title via workspace.setTitle(). The physical directory
- * name (and the immutable Workspace.path) is never touched.
+ * name (and the environment's main directory) is never touched.
  */
 
 // Vendored MIT copy (see vendor/LICENSE.*): a linked local bundle resolves ESM
@@ -107,6 +106,15 @@ function timestampName(date = new Date()) {
 }
 
 /**
+ * Read a Workspace's main directory from its default environment (DSH 0.4+).
+ * `Workspace.path` was removed when the workspace storage domain moved to v3.
+ */
+function workspaceDirectory(ctx, workspace) {
+  if (workspace?.defaultEnvironmentId === undefined) return undefined;
+  return ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId);
+}
+
+/**
  * Resolve the parent directory for a new timestamped task folder.
  * - A non-empty config value is used as-is (absolute, or resolved against the
  *   Host process cwd when relative).
@@ -130,14 +138,20 @@ export function resolveParent(ctx, config) {
     for (const session of ordered) {
       const owner = workspaces.find((w) => w.sessionIds.includes(session.id));
       if (owner !== undefined) {
-        currentPath = owner.path;
+        currentPath = workspaceDirectory(ctx, owner);
         break;
       }
     }
   } catch {
     /* the sessions service is optional in some compositions */
   }
-  if (currentPath === undefined && workspaces.length > 0) currentPath = workspaces[0].path;
+  if (currentPath === undefined && workspaces.length > 0) {
+    try {
+      currentPath = workspaceDirectory(ctx, workspaces[0]);
+    } catch {
+      /* dangling defaultEnvironmentId: fall through to dirname(process.cwd()) */
+    }
+  }
   if (currentPath !== undefined && currentPath !== '') return dirname(currentPath);
   return dirname(process.cwd());
 }
@@ -259,7 +273,7 @@ export async function createIndependentTask(ctx, config, explicitParent) {
     // create(path, title?) — path must already exist; the timestamp name is the
     // initial display title (later replaced by the generated session title).
     workspace = await ctx.workspaceRegistry.create(full, name);
-    // The Host maps workspaceId -> workspace.path -> header.cwd and calls
+    // The Host maps workspaceId -> mainDirectory(defaultEnvironmentId) -> header.cwd and calls
     // workspace.attachSession(sessionId) itself. No cwd/location is rewritten.
     const created = await ctx.sessionController.create({ workspaceId: workspace.id });
     return { workspaceId: workspace.id, path: full, name, sessionId: created.sessionId };
@@ -303,63 +317,30 @@ async function ownedWorkspaceForSession(ctx, session, ownedIds, markerCache) {
   const candidate = byMembership ?? byPath;
   if (candidate === undefined) return undefined;
 
-  let owned = markerCache.get(candidate.path);
+  let candidateDir;
+  try {
+    candidateDir = workspaceDirectory(ctx, candidate);
+  } catch {
+    return undefined;
+  }
+  if (typeof candidateDir !== 'string' || candidateDir === '') return undefined;
+
+  let owned = markerCache.get(candidateDir);
   if (owned === undefined) {
-    owned = await hasMarker(candidate.path);
-    markerCache.set(candidate.path, owned);
+    owned = await hasMarker(candidateDir);
+    markerCache.set(candidateDir, owned);
   }
   return owned ? candidate : undefined;
 }
 
 /**
- * Trust fence matching the Host's own /api route families.
- *
- * The Host's connection service is the ONLY authority when it is present: its
- * `requestRejection` also performs browser authentication, so anything it
- * refuses (an unauthenticated peer, a cross-site fetch, an Origin that is not
- * the Host's own) must be refused here as well. Trusting our own rules after it
- * said no would silently downgrade an authenticated route into an open one.
- *
- * Without that service we fall back to a strict loopback check: the socket must
- * be a loopback peer AND the Host header must name a loopback host exactly (no
- * `127.0.0.10`, `localhost.evil.com`, or other prefix look-alikes), an attached
- * Origin must be same-authority, and any fetch metadata other than
- * `same-origin`/`none` is refused.
+ * Owner-only guard matching DSH 0.4's local HTTP routes (e.g. open-in-app).
+ * Each route registers with `auth: 'required'`, so WebServer already enforces
+ * the Host/Origin/fetch-site fence and authentication via `webserver/authorize`
+ * before passing the admitted Peer to the handler.
  */
-function requestAllowed(ctx, req) {
-  const connection = ctx.connection;
-  if (connection !== undefined && typeof connection.requestRejection === 'function') {
-    return connection.requestRejection(req) === undefined;
-  }
-
-  const fetchSite = req.headers['sec-fetch-site'];
-  if (fetchSite !== undefined && fetchSite !== 'same-origin' && fetchSite !== 'none') return false;
-
-  const origin = req.headers.origin;
-  if (origin !== undefined && origin !== null) {
-    let originAuthority;
-    try {
-      const url = new URL(String(origin));
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-      originAuthority = url.host.toLowerCase();
-    } catch {
-      return false; // opaque (`null`) or malformed origins cannot be this listener
-    }
-    if (originAuthority !== String(req.headers.host ?? '').toLowerCase()) return false;
-  }
-
-  const addr = String(req.socket?.remoteAddress ?? '');
-  const loopbackSocket =
-    addr === '::1' || addr === '127.0.0.1' || /^::ffff:127\.0\.0\.1$/.test(addr);
-
-  // Strip the port; keep IPv6 literals bracketed so `[::1]:1234` parses.
-  const hostHeader = String(req.headers.host ?? '').toLowerCase();
-  let hostname;
-  if (hostHeader.startsWith('[')) hostname = hostHeader.slice(0, hostHeader.indexOf(']') + 1);
-  else hostname = hostHeader.split(':')[0];
-  const loopbackHost = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
-
-  return loopbackSocket && loopbackHost;
+function requestAllowed(peer) {
+  return peer?.principal?.kind === 'owner' && peer.signal?.aborted !== true;
 }
 
 /** Largest request body the plugin routes will buffer (bytes). */
@@ -436,8 +417,9 @@ export function apply(ctx, config) {
   // ---- 2. Authenticated HTTP route for the sidebar button -----------------
   const createRoute = {
     kind: 'exact',
+    auth: 'required',
     path: API_PATH,
-    handler: async (req, res) => {
+    handler: async (req, res, peer) => {
       const json = (status, body) => {
         res.writeHead(status, {
           'content-type': 'application/json; charset=utf-8',
@@ -446,8 +428,8 @@ export function apply(ctx, config) {
         });
         res.end(JSON.stringify(body));
       };
+      if (!requestAllowed(peer)) return json(403, { ok: false, error: 'forbidden' });
       if (req.method !== 'POST') return json(405, { ok: false, error: 'method-not-allowed' });
-      if (!requestAllowed(ctx, req)) return json(403, { ok: false, error: 'forbidden' });
       try {
         const body = await readJsonBody(req);
         const parentOverride = typeof body?.parentPath === 'string' && body.parentPath.trim() !== ''
@@ -464,8 +446,9 @@ export function apply(ctx, config) {
   // ---- 3. Settings configuration HTTP route -------------------------------
   const configRoute = {
     kind: 'exact',
+    auth: 'required',
     path: CONFIG_API_PATH,
-    handler: async (req, res) => {
+    handler: async (req, res, peer) => {
       const json = (status, body) => {
         res.writeHead(status, {
           'content-type': 'application/json; charset=utf-8',
@@ -474,7 +457,7 @@ export function apply(ctx, config) {
         });
         res.end(JSON.stringify(body));
       };
-      if (!requestAllowed(ctx, req)) return json(403, { ok: false, error: 'forbidden' });
+      if (!requestAllowed(peer)) return json(403, { ok: false, error: 'forbidden' });
 
       if (req.method === 'GET') {
         const fileSettings = await readPersistedSettings();
@@ -513,8 +496,9 @@ export function apply(ctx, config) {
   // It deletes the timestamp folder and unwinds the Workspace registration.
   const cleanupRoute = {
     kind: 'exact',
+    auth: 'required',
     path: CLEANUP_API_PATH,
-    handler: async (req, res) => {
+    handler: async (req, res, peer) => {
       const json = (status, body) => {
         res.writeHead(status, {
           'content-type': 'application/json; charset=utf-8',
@@ -523,8 +507,8 @@ export function apply(ctx, config) {
         });
         res.end(JSON.stringify(body));
       };
+      if (!requestAllowed(peer)) return json(403, { ok: false, error: 'forbidden' });
       if (req.method !== 'POST') return json(405, { ok: false, error: 'method-not-allowed' });
-      if (!requestAllowed(ctx, req)) return json(403, { ok: false, error: 'forbidden' });
 
       try {
         const body = await readJsonBody(req);
@@ -572,7 +556,9 @@ export function apply(ctx, config) {
         }
         let entityPath;
         try {
-          entityPath = await realpath(entity.path);
+          const dir = workspaceDirectory(ctx, entity);
+          if (typeof dir !== 'string' || dir === '') throw new Error('missing-environment-directory');
+          entityPath = await realpath(dir);
         } catch {
           return json(409, { ok: false, error: 'workspace-mismatch' });
         }
@@ -657,11 +643,12 @@ export function apply(ctx, config) {
     }
 
     ownedIds.delete(workspaceId);
-    // The marker cache is keyed by Workspace.path, while `fullPath` here is the
-    // realpath handed in by the Client. Clearing the whole map avoids a stale
-    // entry surviving under a key that does not string-match (a Windows path can
-    // differ in case, short-name form, or a trailing dot for the same folder).
-    // The cache only exists to skip a marker read, so dropping it is free.
+    // The marker cache is keyed by the environment's main directory, while
+    // `fullPath` here is the realpath handed in by the Client. Clearing the
+    // whole map avoids a stale entry surviving under a key that does not
+    // string-match (a Windows path can differ in case, short-name form, or a
+    // trailing dot for the same folder). The cache only exists to skip a
+    // marker read, so dropping it is free.
     markerCache.clear();
 
     return json(200, { ok: true, cleaned: true });
@@ -680,8 +667,8 @@ export function apply(ctx, config) {
         const workspace = await ownedWorkspaceForSession(ctx, session, ownedIds, markerCache);
         if (workspace === undefined) return;
         if (workspace.title === title.trim()) return; // no-op: avoid a write
-        // setTitle only changes the record's display title. Workspace.path and
-        // the on-disk timestamp directory are immutable and stay untouched.
+        // setTitle only changes the record's display title. The environment's
+        // main directory and the on-disk timestamp directory stay untouched.
         await workspace.setTitle(title.trim());
       } catch (error) {
         warn('title sync failed', error);

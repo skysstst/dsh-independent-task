@@ -345,7 +345,7 @@ window.__ModuleLoader__.load({
               if (editable) {
                 const text = (editable.innerText || editable.textContent || '').trim();
                 if (text !== '') return true;
-                if (editable.querySelector('img, [data-lexical-decorator], [data-reference], [data-command]')) return true;
+                if (editable.querySelector('img, [data-lexical-decorator], [data-composer-chip], [data-composer-quote], [data-composer-text-ref], [data-composer-command]')) return true;
               }
             } catch {}
           }

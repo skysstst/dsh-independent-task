@@ -4,6 +4,47 @@ All notable changes to this plugin are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-30
+
+### Breaking Changes
+
+- **DeepSeek Harness 0.4.x only.** Tightened `engines.dsh` from
+  `>=0.2.2-rc.3` to `^0.4.0-rc.2` (covers npm `latest` `0.4.0-rc.2` through
+  `0.4.x`, including `0.4.1-alpha.1`, and excludes `<0.4.0-rc.2` and
+  `>=0.5.0-0`). Removed compatibility with the pre-v3 `Workspace.path` field
+  and the removed `connection.requestRejection` API.
+
+### Fixed
+
+- **Workspace environment directory lookup (DSH 0.4+).** DeepSeek Harness
+  `0.4.0-alpha.1` moved the `workspace` storage domain to v3 and removed
+  `Workspace.path` in favor of `defaultEnvironmentId`. Added a single
+  `workspaceDirectory()` helper backed by
+  `ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`
+  and updated `resolveParent()` (default task root),
+  `ownedWorkspaceForSession()` (cold-path title sync after reload), and the
+  cleanup route.
+- **Dangling environment fallback.** Guarded the `workspaces[0]` fallback in
+  `resolveParent()` so a workspace with a missing environment falls back to
+  `dirname(process.cwd())` instead of failing `/create` or `/config`.
+- **Owner-peer HTTP route authentication.** All three plugin HTTP routes now
+  register with explicit `auth: 'required'` and check the admitted owner `Peer`
+  (`peer?.principal?.kind === 'owner' && peer.signal?.aborted !== true`),
+  replacing the removed `connection.requestRejection` check and its
+  loopback-only fallback (which wrongly blocked authorized remote
+  `trustedHosts` access).
+- **Updated composer intent selectors.** Replaced removed `[data-reference]` and
+  `[data-command]` selectors with DSH 0.4's `[data-composer-chip]`,
+  `[data-composer-quote]`, `[data-composer-text-ref]`, and
+  `[data-composer-command]` attributes alongside `[data-lexical-decorator]`.
+
+### Tests
+
+- Added `test/host-compat.test.mjs` covering the `engines.dsh` fence,
+  `resolveParent()` with `defaultEnvironmentId` and dangling environments,
+  cold-path `session/title` syncing, `auth: 'required'` + owner `Peer` gating
+  (including non-loopback `Host` acceptance), and cleanup route safety checks.
+
 ## [1.3.1] - 2026-12-22
 
 ### Fixed

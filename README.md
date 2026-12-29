@@ -35,7 +35,7 @@ The native "New session" button is never modified or hijacked.
 
 ### Install
 
-Requires DeepSeek Harness **>= 0.2.2-rc.3** (the range declared in `engines.dsh`).
+Requires DeepSeek Harness **^0.4.0-rc.2** (the range declared in `engines.dsh`).
 
 ```bash
 # From a local checkout
@@ -54,7 +54,7 @@ The bundle installs as `@local/dsh-independent-task` and applies live
 |---|---|
 | Sidebar button | Click the folder-plus icon at the top of the sidebar (inherits the remembered task folder) |
 | Slash command | Type `/new-independent-task` in a session |
-| HTTP route | `POST /api/dsh-independent-task/create` (loopback + same-origin only) |
+| HTTP route | `POST /api/dsh-independent-task/create` (authenticated owner only) |
 
 The sidebar control is a small **split button**:
 
@@ -148,16 +148,18 @@ click / command
 workspaceRegistry.create(path)  ──▶  sessionController.create({ workspaceId })
       │                                        │
       │                                        └─ Host derives header.cwd from
-      │                                           workspace.path and attaches the
+      │                                           the default environment's main
+      │                                           directory and attaches the
       │                                           session itself
       ▼
  client: uiWorkspace.openSession(sessionId)  → conversation opens in one click
 ```
 
-- The session's `header.cwd` is set by the Host from `workspace.path`; this
-  plugin never rewrites it and never renames the directory on disk.
-- `Workspace.path` is immutable, so title sync goes through `setTitle()` — only
-  the display title changes.
+- The session's `header.cwd` is set by the Host from the workspace's default
+  environment main directory (`environments.mainDirectory(defaultEnvironmentId)`);
+  this plugin never rewrites it and never renames the directory on disk.
+- Title sync goes through `setTitle()` — only the display title changes, while
+  the environment's main directory stays untouched.
 - Only folders carrying the `.dsh-independent-task.json` marker are ever
   retitled or deleted, so the plugin cannot touch workspaces you created
   yourself.
@@ -171,12 +173,12 @@ workspaceRegistry.create(path)  ──▶  sessionController.create({ workspaceI
   fresh folder and any half-registered workspace are removed.
 - **Fast title path**: Workspace ids created by this plugin instance are cached
   in memory, so unrelated `session/title` events cost no filesystem access.
-- **Trust fence**: the Host's own connection authority is the *only* authority —
-  a rejection from it is final for these routes too. When that service is absent
-  the plugin's own fence requires a same-authority `Origin`, accepts only
-  loopback sockets with an exact loopback `Host`, and refuses
-  `sec-fetch-site: cross-site`. These routes delete directories, so the fence
-  fails closed rather than open.
+- **Trust fence**: every HTTP route registers with `auth: 'required'`, so
+  DSH's `WebServer` enforces the Host/Origin/fetch-site fence and credential
+  verification via `webserver/authorize` before the handler runs. Inside each
+  handler, only an active admitted owner `Peer` (`principal.kind === 'owner'`)
+  is allowed — matching DSH 0.4's own local HTTP routes (including authorized
+  remote `trustedHosts` access).
 - **Cleanup is double-guarded**: the Client only asks to delete a task it
   believes untouched, and the Host independently re-reads the session surface
   through `sessionQuery.readSurface()` before deleting anything. A stale pending
@@ -212,7 +214,7 @@ workspaceRegistry.create(path)  ──▶  sessionController.create({ workspaceI
 - Host and Client halves in one bundle (`dsh.bundle.patch` + `dsh.client`).
 - Client module is a lazy `__ModuleLoader__` factory; it needs no build step.
 - Activity-mode pinning follows the host's native session pin state and calls
-  the native `pinSession` / `unpinSession` APIs (DeepSeek Harness 0.3.0).
+  the native `pinSession` / `unpinSession` APIs (DeepSeek Harness 0.4.x).
 - `@deepseek-ai/schemastery` and `@deepseek-ai/cosmokit` are **vendored** under
   `vendor/` (MIT, licenses included) and imported by relative path, so a linked
   local install resolves them from the plugin's own directory — a linked bundle
@@ -225,7 +227,7 @@ workspaceRegistry.create(path)  ──▶  sessionController.create({ workspaceI
 | Symptom | Check |
 |---|---|
 | Button missing | The sidebar is collapsed to the icon rail — expand it; the row appears under "New session". |
-| Nothing happens on click | Open DevTools console; a failing route returns `403 forbidden` (non-loopback) or `500` with the reason. |
+| Nothing happens on click | Open DevTools console; a failing route returns `403 forbidden` (unauthenticated / non-owner) or `500` with the reason. |
 | Folder created, no conversation | The Client roster frame may be late; the plugin waits up to 3 s, then opens anyway. Report the session id shown in the console. |
 | The ▾ does not respond to keyboard | It lives inside the host's decorative icon slot (mouse-only). Right-click the folder icon also opens the menu, and **Settings → Independent tasks → parent path** edits the same value. |
 | A leftover draft came back after sending | Not reproducible in 1.2.0: the plugin never writes draft storage. After upgrading, reload once (`Ctrl+R`) so the new Client module is picked up. If it still happens, it is a Harness-side draft issue and worth reporting upstream. |
@@ -261,7 +263,7 @@ DeepSeek Harness 默认让所有会话共用同一个工作区；想按任务拆
 
 ### 安装
 
-需要 DeepSeek Harness **>= 0.2.2-rc.3**（与 `engines.dsh` 声明一致）。
+需要 DeepSeek Harness **^0.4.0-rc.2**（与 `engines.dsh` 声明一致）。
 
 ```bash
 git clone https://github.com/skysstst/dsh-independent-task.git
@@ -277,7 +279,7 @@ git clone https://github.com/skysstst/dsh-independent-task.git
 |---|---|
 | 侧栏按钮 | 点击侧栏顶部「文件夹+加号」图标（沿用已记住的任务目录） |
 | 斜杠命令 | 会话里输入 `/new-independent-task` |
-| HTTP 路由 | `POST /api/dsh-independent-task/create`（仅限本机回环 + 同源） |
+| HTTP 路由 | `POST /api/dsh-independent-task/create`（仅限已认证的 owner） |
 
 侧栏控件是一个小的**分离式按钮**：
 
@@ -334,9 +336,9 @@ git clone https://github.com/skysstst/dsh-independent-task.git
 
 ### 实现要点
 
-- 会话的 `header.cwd` 由 Host 依据 `workspace.path` 设置，插件不改写、也不重命名磁盘目录。
-- `Workspace.path` 不可变，所以标题同步只走 `setTitle()`，仅改显示标题。
-- 收纳模式的置顶跟随宿主原生的会话置顶状态，并调用原生 `pinSession` / `unpinSession` 接口（DeepSeek Harness 0.3.0）。
+- 会话的 `header.cwd` 由 Host 依据工作区默认环境的主目录（`environments.mainDirectory(defaultEnvironmentId)`）设置，插件不改写、也不重命名磁盘目录。
+- 标题同步只走 `setTitle()`，仅改显示标题，环境主目录与磁盘目录保持不变。
+- 收纳模式的置顶跟随宿主原生的会话置顶状态，并调用原生 `pinSession` / `unpinSession` 接口（DeepSeek Harness 0.4.x）。
 - 只会删除本插件自己创建的目录（时间戳目录名 + 标记文件内容双重校验），绝不改名、也绝不影响你自己建的工作区。
 
 ### 健壮性
@@ -344,7 +346,7 @@ git clone https://github.com/skysstst/dsh-independent-task.git
 - **同一秒连点**：不加 `_2/_3`，而是等到下一秒重新取时间戳，名字始终干净；5 秒上限防止时钟异常导致挂起。
 - **失败回滚**：注册工作区或创建会话失败时，自动删除刚建的目录与半注册的工作区。
 - **标题快路径**：本实例创建的工作区 id 缓存在内存，其它会话的标题事件不触发任何文件系统访问。
-- **信任围栏**：Host 自己的连接服务是**唯一**权威——它拒绝时这些路由也一律拒绝。该服务不可用时，插件自带的围栏要求同源 `Origin`、只接受回环 socket + 精确回环 `Host`，并拒绝 `sec-fetch-site: cross-site`。这些路由会删目录，围栏一律朝「拒绝」方向失败。
+- **信任围栏**：三条 HTTP 路由均显式注册为 `auth: 'required'`，由 DSH `WebServer` 在进入 handler 前通过 `webserver/authorize` 统一执行 Host/Origin/fetch-site 校验与凭据认证；handler 内仅放行未中止的 owner `Peer`（`principal.kind === 'owner'`），与 DSH 0.4 官方本机 HTTP 路由一致，同时支持已授权的 `trustedHosts` 远程访问。
 - **清理双重保护**：Client 只在判定「无意图」时请求删除；Host 端还会用 `sessionQuery.readSurface()` 独立复查会话表面再动手。因此另一个窗口里过期的待跟踪列表，绝不可能删掉你正在用的对话——**读不到会话表面时按「有内容」处理**，不按「空」处理。
 - **先删目录再注销**：只有目录真的删掉了才注销工作区，删除失败时你看到的是仍然可用的侧栏行，而不是一个「行没了、目录还在、UI 里点不到」的孤儿目录。
 - **所有权是证明出来的**：目录名必须是本插件可能生成的时间戳、标记文件里记录的名字必须与目录一致、工作区必须指向同一真实路径并且确实拥有该会话。把标记文件复制到别的目录并不能让它变成可删。
@@ -358,7 +360,7 @@ git clone https://github.com/skysstst/dsh-independent-task.git
 | 现象 | 排查 |
 |---|---|
 | 看不到按钮 | 侧栏可能折叠成图标栏，展开后即出现在「新会话」下方。 |
-| 点击无反应 | 打开 DevTools 控制台；路由失败会返回 `403 forbidden`（非回环）或 `500` 并附原因。 |
+| 点击无反应 | 打开 DevTools 控制台；路由失败会返回 `403 forbidden`（未认证 / 非 owner）或 `500` 并附原因。 |
 | 只有文件夹没会话 | Client 名册同步可能延迟；插件最多等 3 秒后仍会尝试打开，可把控制台里的 session id 反馈出来。 |
 | 小三角按键盘没反应 | 它位于宿主的装饰性图标槽内，属于鼠标操作；在文件夹图标上**右键**同样能打开该菜单，也可用「设置 → 独立任务 → 父路径」改同一个值。 |
 | 发送后草稿又冒回来 | 1.2.0 里不会复现：插件不写草稿存储。从旧版升级后请刷新一次页面（`Ctrl+R`）让新 Client 模块生效；若仍出现，那是 Harness 自身的草稿问题，值得向上游反馈。 |
